@@ -8,20 +8,30 @@ A reliable work queue needs to distinguish a task that is waiting from one that 
 
 The queue uses SQLite to persist task state and a transaction to serialize claims. Expired leases permit work to be recovered. The retry scheduler separately uses a heap ordered by retry time and insertion order; unsuccessful work receives exponential backoff and eventually moves to the dead-letter list.
 
+### Worker claims and retry scheduling
+
+The heap-based retry scheduler advances its simulated clock per worker event; the SQLite lease queue is evaluated by the primary workflow.
+
 ```mermaid
 flowchart TD
-    A["Payloads and worker events"]
-    B["Replay SQLite claim and lease"]
-    C["Simulate retries and backoff"]
-    D["Completion and retry timeline"]
-    A --> B
-    A --> C
-    B --> D
-    C --> D
-    D --> E["CLI or local HTTP response"]
+    A["Initialize task heap and simulated clock"] --> B{"Next worker event?"}
+    B -->|No| Z["Completed, queued and dead-letter totals"]
+    B -->|Yes| C["Advance simulated time"]
+    C --> D{"Task ready to claim?"}
+    D -->|No| I["Record idle"]
+    I --> B
+    D -->|Yes| E["Pop earliest task and increment attempts"]
+    E --> F{"Worker finishes?"}
+    F -->|Yes| G["Mark complete"]
+    F -->|No| H{"Attempt limit reached?"}
+    H -->|Yes| J["Move to dead-letter list"]
+    H -->|No| K["Compute exponential retry delay"]
+    K --> L["Push task back into heap"]
+    G --> T["Append timeline event"]
+    J --> T
+    L --> T
+    T --> B
 ```
-
-The two branches use the same input. `retry_scheduler.py` contributes its own findings to the report assembled by `worker_replay.py`, so the results can be inspected side by side.
 
 ## Getting started
 
