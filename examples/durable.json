@@ -1,0 +1,13 @@
+{
+  "payloads": ["compile"], "lease_seconds": 5, "workers": [{"advance": 0, "finish": true}],
+  "retry_base": 2,
+  "durable_events": [
+    {"action": "enqueue", "payload": "compile", "key": "build-1", "priority": 2},
+    {"action": "enqueue", "payload": "compile", "key": "build-1", "priority": 2},
+    {"action": "claim", "worker": "a", "lease_seconds": 5},
+    {"action": "claim", "worker": "b", "advance": 5, "lease_seconds": 5},
+    {"action": "finish", "worker": "a"},
+    {"action": "renew", "worker": "b", "lease_seconds": 10},
+    {"action": "finish", "worker": "b", "advance": 6}
+  ]
+}

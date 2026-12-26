@@ -21,8 +21,12 @@ def base_run(data):
 
 
 from retry_scheduler import analyze as engineering_analysis
+from durable_queue import replay as durable_replay
 
 def run(data):
     """Execute core and independent engineering analyses on a shared scenario."""
     report = base_run(data)
-    return {**report, "engineering_analysis": engineering_analysis(data)}
+    report = {**report, "engineering_analysis": engineering_analysis(data)}
+    if 'durable_events' in data:
+        report['durable_queue'] = durable_replay(data)
+    return report

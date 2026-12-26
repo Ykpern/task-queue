@@ -14,7 +14,7 @@ cd task-queue
 python report_cli.py --input examples/scenario.json --output report.json
 ```
 
-The report prints to stdout; `--output` also saves JSON.
+The report prints UTF-8 JSON; `--output` also saves it.
 
 ### Direct domain commands
 
@@ -57,6 +57,43 @@ flowchart TD
     T --> B
 ```
 
+## Durable worker leases: explicit fencing and retries
+
+The new [`durable_queue.py`](durable_queue.py) implements a persistent SQLite work queue alongside the original lease replay. `DurableQueue` serializes claim/update transactions with `BEGIN IMMEDIATE`, deduplicates enqueues by key, chooses ready work by priority and increments the fencing token on each claim. A completion or renewal checks the token, running state and **unexpired** lease. This prevents an abandoned worker from acknowledging a task after a different worker has reclaimed it.
+
+```mermaid
+flowchart TD
+    A["Enqueue with idempotency key"] --> B["Pending job"]
+    B --> C{"Ready and highest eligible priority?"}
+    C -->|Yes| D["Claim transaction; increment token"]
+    C -->|No| B
+    D --> E{"Current token and active lease?"}
+    E -->|No| F["Reject stale operation"]
+    E -->|Yes| Q{"Worker operation?"}
+    Q -->|Renew| G["Extend expiry without changing token"]
+    G --> E
+    Q -->|Finish| H["Mark done"]
+    Q -->|Failure| I{"Attempt budget exhausted?"}
+    I -->|Yes| J["Dead-letter state"]
+    I -->|No| K["Schedule bounded exponential backoff"]
+    K --> B
+    D --> L{"Lease expired?"}
+    L -->|No| E
+    L -->|Yes| R{"Attempt budget exhausted?"}
+    R -->|No| D
+    R -->|Yes| J
+```
+
+Replay [the fenced-worker scenario](examples/durable.json):
+
+```sh
+python report_cli.py --input examples/durable.json --output durable-report.json
+```
+
+Both enqueue events refer to job 1. Worker `a` claims token 1 at time zero; at time five worker `b` obtains token 2. The stale completion returns `false`, renewal extends the new lease to time 15 and the second completion succeeds at time 11. The durable job ends `done`, with two attempts. `DurableQueue` also works with a file path; concurrent claims, restart persistence, retry delays and dead-letter outcomes are covered by its tests.
+
+The original `Queue` remains available for the simpler lease demonstration. Use the fenced API for the more complete state machine. External effects still require application-level idempotency.
+
 ## Recovering an abandoned claim
 
 `compile` and `test` are enqueued with a five-second lease. A worker leaves work unfinished, the simulated clock advances six seconds, and later workers complete both jobs. The retry model reports the order `test`, then `compile`.
@@ -87,7 +124,7 @@ python batch_runner.py examples/batch.json --workers 2
 ```
 
 - Read: `GET /api/info`, `GET /api/scenario`
-- Execute: `POST /api/run`, `POST /api/batch` (body: `{"items": [...], "workers": 2}`)
+- Execute: `POST /api/run`, `POST /api/batch` (body: `{"items": [...], "workers": 2}`). POST request bodies are limited to 256 KiB, with a five-second socket read timeout.
 - Batch: ID + scenario per entry; 16 items, 4 workers maximum. Ordered results, isolated failures, successful-input SHA-256 fingerprints.
 
 Raw HTTP request in PowerShell:
@@ -117,6 +154,7 @@ python test_server.py
 python test_retry_scheduler.py
 python test_client.py
 python test_batch_runner.py
+python test_durable_queue.py
 ```
 
 ## Implementation entry points
@@ -133,4 +171,4 @@ Delay one worker beyond the lease and alternate failed/completed events. Compare
 
 The scheduler uses a simulated clock and a single local SQLite queue; it is not a distributed worker broker or an exactly-once execution guarantee.
 
-Further work: Add idempotency, worker heartbeat, retry policies and distributed database infrastructure.
+Further work: Coordinated external side effects, distributed infrastructure, observability and long-running worker orchestration.
