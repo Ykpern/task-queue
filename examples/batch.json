@@ -1,0 +1,50 @@
+[
+  {
+    "id": "baseline",
+    "scenario": {
+      "payloads": [
+        "compile",
+        "test"
+      ],
+      "lease_seconds": 5,
+      "workers": [
+        {
+          "advance": 0,
+          "finish": false
+        },
+        {
+          "advance": 6,
+          "finish": true
+        },
+        {
+          "advance": 1,
+          "finish": true
+        }
+      ]
+    }
+  },
+  {
+    "id": "repeat",
+    "scenario": {
+      "payloads": [
+        "compile",
+        "test"
+      ],
+      "lease_seconds": 5,
+      "workers": [
+        {
+          "advance": 0,
+          "finish": false
+        },
+        {
+          "advance": 6,
+          "finish": true
+        },
+        {
+          "advance": 1,
+          "finish": true
+        }
+      ]
+    }
+  }
+]
