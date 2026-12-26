@@ -1,128 +1,183 @@
 # Persistent Task Queue
 
-SQLite-backed task queue with atomic task claiming, completion and recovery of expired leases. Multiple local workers can share the same database.
+[![Tests](https://github.com/Ykpern/task-queue/actions/workflows/tests.yml/badge.svg)](https://github.com/Ykpern/task-queue/actions/workflows/tests.yml)
 
-## Run
+A reliable work queue needs to distinguish a task that is waiting from one that is leased by a worker and one that has actually finished. This project exposes that lifecycle using synthetic worker events.
+
+## How it works
+
+The queue uses SQLite to persist task state and a transaction to serialize claims. Expired leases permit work to be recovered. The retry scheduler separately uses a heap ordered by retry time and insertion order; unsuccessful work receives exponential backoff and eventually moves to the dead-letter list.
+
+```mermaid
+flowchart TD
+    A["Payloads and worker events"]
+    B["Replay SQLite claim and lease"]
+    C["Simulate retries and backoff"]
+    D["Completion and retry timeline"]
+    A --> B
+    A --> C
+    B --> D
+    C --> D
+    D --> E["CLI or local HTTP response"]
+```
+
+The two branches use the same input. `retry_scheduler.py` contributes its own findings to the report assembled by `worker_replay.py`, so the results can be inspected side by side.
+
+## Getting started
+
+**Requirements:** Python 3.12 (CI version). The repository has no third-party package installation step.
 
 ```sh
-python lease_queue.py --db tasks.db enqueue 'Generate report'
+git clone https://github.com/Ykpern/task-queue.git
+cd task-queue
+```
+
+Run the complete example without starting a server:
+
+```sh
+python report_cli.py --input examples/scenario.json --output report.json
+```
+
+For the interactive workbench, start the local service:
+
+```sh
+python server.py --port 8000
+```
+
+Visit <http://127.0.0.1:8000>. The page loads a sample scenario, lets you edit its JSON, sends it to the local workflow and displays the returned report. Use the export feature to save a JSON result.
+
+### Standalone domain tool
+
+Create a fresh local queue database, enqueue a sample payload, run one worker and inspect its status. The database persists between these commands.
+
+```sh
+python lease_queue.py --db tasks.db enqueue "Generate report"
 python lease_queue.py --db tasks.db worker
 python lease_queue.py --db tasks.db list
 ```
 
-## Test
+## Input and sample results
 
-```sh
-python test_lease_queue.py
+`payloads` lists the work items, `lease_seconds` defines claim validity, and `workers` describes elapsed simulated time and whether the job finishes.
+
+| Field | Shape in the fixture |
+| --- | --- |
+| `payloads` | array (2 items; string) |
+| `lease_seconds` | integer |
+| `workers` | array (3 items; object) |
+
+The shipped input in `examples/scenario.json` is reproduced below.
+
+```json
+{
+  "payloads": [
+    "compile",
+    "test"
+  ],
+  "lease_seconds": 5,
+  "workers": [
+    {
+      "advance": 0,
+      "finish": false
+    },
+    {
+      "advance": 6,
+      "finish": true
+    },
+    {
+      "advance": 1,
+      "finish": true
+    }
+  ]
+}
 ```
 
-This educational prototype uses Python 3.10+ and the standard library.
+### What to look for in the report
 
-## Design and implementation
+The values below come from an actual local run of the shipped fixture. Arrays and long objects are summarized where necessary; the full command output contains every field. Timings, random IDs or platform-dependent measurements can vary.
 
-**Domain:** Persistent work scheduling
+| Result field | Meaning | Sample result |
+| --- | --- | --- |
+| `completion_rate` | Core replay completion ratio | `1.0` |
+| `engineering_analysis.complete` | Completed retry-simulation payloads | `["test", "compile"]` |
+| `engineering_analysis.queued` | Tasks still scheduled | `[]` |
 
-SQLite stores task payloads and state. An immediate transaction serializes claiming, and leases determine whether a running task can be recovered.
+The `engineering_analysis` section comes from `retry_scheduler.py`. It uses the assumptions described in the implementation notes above.
 
-## Data contract and behavior
+### Experiment
 
-Tasks progress from pending to running to done. A claim returns an ID, payload and lease expiry; completion must match the lease.
+Delay one worker beyond the lease and alternate failed/completed events. Compare the persisted replay to the retry timeline.
 
-## Repository structure
+## Repository map
 
-| File | Responsibility |
-|---|---|
-| lease_queue.py | Core implementation and application entry point |
-| README.md | Usage and project documentation |
-| test_lease_queue.py | Automated functional checks |
-| .github/workflows/tests.yml | GitHub Actions workflow |
+| File or directory | Responsibility |
+| --- | --- |
+| [`lease_queue.py`](lease_queue.py) | Replay SQLite claim and lease. |
+| [`worker_replay.py`](worker_replay.py) | Parse the current scenario and assemble the primary and independent reports. |
+| [`retry_scheduler.py`](retry_scheduler.py) | Simulate retries and backoff. |
+| [`examples/scenario.json`](examples/scenario.json) | Reproducible input used by the report and tests. |
+| `report_cli.py` | Offline JSON entry point, validation and optional atomic report output. |
+| `server.py` | Loopback HTTP API and static workbench assets. |
+| `client.py` | Local HTTP client with JSON responses and structured errors. |
+| `batch_runner.py` / `examples/batch.json` | Bounded concurrent execution and its runnable input. |
+| `dashboard/` | HTML, CSS and JavaScript for the scenario editor and report view. |
+| `test_*` | Standalone core tests plus scenario, analysis and integration verification. |
+| `.github/workflows/tests.yml` | CI commands for the repository. |
 
-## Test coverage
+## Local API and batch execution
 
-Enqueue, lease acquisition, duplicate claim prevention, expiration recovery and stale completion rejection.
-
-The test suite runs locally without third-party dependencies or production credentials. Continuous integration executes the same project-level test command.
-
-## Engineering trade-offs and next steps
-
-This repository is a self-contained implementation prototype. For a larger or production deployment: Add idempotency, worker heartbeat, retry policies and distributed database infrastructure.
-
-## Advanced workflow
-
-Simulate multiple leased tasks with worker retries, expired leases, stale completion checks, and an execution-state report.
-
-The advanced workflow loads a structured scenario, executes the domain-specific pipeline, and returns a reproducible JSON report. It can be run independently of the original demonstration.
-
-```sh
-python report_cli.py --input examples/scenario.json --output report.json
-python test_worker_replay.py
-```
-
-### Extended structure
-
-| File | Responsibility |
-|---|---|
-| `worker_replay.py` | Domain-specific workflow and report logic |
-| `report_cli.py` | JSON scenario validation, CLI and atomic report writing |
-| `examples/scenario.json` | Reproducible input fixture |
-| `test_worker_replay.py` | Functional behavior, direct execution, CLI integration and malformed input tests |
-
-The scenario data is illustrative and can be changed locally. The original and extended test suites run independently in continuous integration.
-
-## Interactive development workbench
-
-Launch the local HTTP service to edit the scenario and view live execution results in a web interface.
-
-    python server.py --port 8000
-
-Open http://127.0.0.1:8000. The interface loads the sample scenario, validates JSON and invokes the domain-specific workflow through the local API. Results can be exported as JSON. The service binds to loopback and is intended for local development.
-
-### Local API
-
-| Method | Endpoint | Response |
-|---|---|---|
-| GET | /api/info | Project metadata |
-| GET | /api/scenario | Example input |
-| POST | /api/run | Workflow execution report |
-
-Integration verification: python test_server.py. The test starts an isolated local HTTP server, loads the frontend and scenario, submits a real workflow request, and checks invalid request handling.
-
-## Modular architecture and engineering analysis
-
-**Priority queue with retry backoff, leases and dead-letter accounting.** The domain-specific `retry_scheduler.py` module operates on the scenario data independently of the original implementation. Its result is included under `engineering_analysis` in every CLI and HTTP report. The analysis is local and uses the synthetic demonstration inputs in `examples/scenario.json`.
-
-| Module | Responsibility |
-|---|---|
-| `lease_queue.py` | Core domain algorithms and models |
-| `worker_replay.py` | Scenario orchestration and combined report |
-| `retry_scheduler.py` | Priority queue with retry backoff, leases and dead-letter accounting |
-| `report_cli.py` | Offline command-line execution |
-| `server.py` | Local HTTP API and web workbench |
-| `client.py` | HTTP client with structured errors and report output |
-| `test_lease_queue.py`, `test_worker_replay.py` | Core and scenario checks |
-| `test_retry_scheduler.py` | New analysis, report integration and input immutability |
-| `test_server.py`, `test_client.py` | Real local HTTP integration tests |
-
-Run the complete scenario offline:
-
-```sh
-python report_cli.py --input examples/scenario.json
-```
-
-Alternatively, start `python server.py --port 8000` in one terminal and run the client in another:
+The service listens on loopback; it is for development rather than public deployment. While the server is running, the Python client can execute the same scenario through HTTP:
 
 ```sh
 python client.py --port 8000 --input examples/scenario.json --output report.json
 ```
 
-Run all tests with `python -m unittest discover` and the individual scripts listed in CI (the original assertion-based checks also run as standalone scripts).
+| Method | Endpoint | Behavior |
+| --- | --- | --- |
+| `GET` | `/api/info` | Project title and request-size metadata. |
+| `GET` | `/api/scenario` | Complete sample scenario. |
+| `POST` | `/api/run` | Accept one JSON scenario and return its report. |
+| `POST` | `/api/batch` | Accept `{ "items": [...], "workers": 2 }` and return ordered per-scenario results. |
 
-## Concurrent scenario batches
+Example of an equivalent request in PowerShell (with the server running):
 
-`batch_runner.py` executes a bounded batch of up to 16 scenarios with up to four workers. Results retain input order, each successful scenario has a canonical SHA-256 input fingerprint, and an invalid entry does not abort unrelated entries. Example:
+```powershell
+curl.exe -s -H "Content-Type: application/json" --data-binary "@examples/scenario.json" http://127.0.0.1:8000/api/run
+```
+
+Run several scenarios locally without HTTP:
 
 ```sh
 python batch_runner.py examples/batch.json --workers 2
 ```
 
-The local HTTP API also accepts `POST /api/batch` with `{"items": [...], "workers": 2}`. Each item has an `id` and a `scenario` object. The client exposes `ScenarioClient.batch(items, workers)`; `test_batch_runner.py` verifies both local execution and live HTTP transport. Inputs and reports are not persisted unless an output is explicitly requested.
+Each batch entry includes a unique ID and a scenario object. The batch runner accepts up to sixteen scenarios and four workers, preserves input order, isolates invalid entries and includes a SHA-256 fingerprint of each successful input. No report is written unless an output path is explicitly requested.
+
+## Tests
+
+Core checks: Enqueue, lease acquisition, duplicate claim prevention, expiration recovery and stale completion rejection.
+
+The scenario and `retry_scheduler.py` tests check sample-specific behavior, the merged report and preservation of the input. Server and client tests make real loopback HTTP requests; the batch tests cover bounded execution, order and failure isolation.
+
+A regression check from [`test_retry_scheduler.py`](test_retry_scheduler.py) pins the following sample expectations (excerpt):
+
+```python
+self.assertEqual(len(report['complete']) + len(report['queued']) + len(report['dead']), 2)
+```
+
+Run the same standalone test scripts configured in GitHub Actions:
+
+```sh
+python test_lease_queue.py
+python test_worker_replay.py
+python test_server.py
+python test_retry_scheduler.py
+python test_client.py
+python test_batch_runner.py
+```
+
+## Scope and trade-offs
+
+The scheduler uses a simulated clock and a single local SQLite queue; it is not a distributed worker broker or an exactly-once execution guarantee.
+
+A natural next step would be to add idempotency, worker heartbeat, retry policies and distributed database infrastructure.
